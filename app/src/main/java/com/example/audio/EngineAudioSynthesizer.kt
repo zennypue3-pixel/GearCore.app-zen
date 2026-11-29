@@ -36,6 +36,8 @@ class EngineAudioSynthesizer {
     private var bovEnvelope: Float = 0f
     private var lastShiftMs: Long = 0L
     private var shiftClunkEnv: Float = 0f
+    private var lastGrindMs: Long = 0L
+    private var grindCrunchEnv: Float = 0f
     private var blinkTimerSec: Double = 0.0
     private var blinkPhaseOn: Boolean = false
     private var blinkClickEnv: Float = 0f
@@ -52,6 +54,10 @@ class EngineAudioSynthesizer {
         if (state.lastShiftAtMs > lastShiftMs) {
             lastShiftMs = state.lastShiftAtMs
             shiftClunkEnv = 1.0f
+        }
+        if (state.gearGrindAtMs > lastGrindMs) {
+            lastGrindMs = state.gearGrindAtMs
+            grindCrunchEnv = 1.0f
         }
     }
 
@@ -95,6 +101,7 @@ class EngineAudioSynthesizer {
             var phase2 = 0.0
             var turboPhase = 0.0
             var crankPhase = 0.0
+            var grindPhase = 0.0
             var smoothedRpm = 800.0
             val twoPi = 2.0 * PI
 
@@ -130,6 +137,7 @@ class EngineAudioSynthesizer {
                 val isEv = car.isElectric
                 val isV8OrDeep = car.base.engineType == EngineType.V8 || car.base.engineType == EngineType.V6
                 val isRotary = car.base.engineType == EngineType.ROTARY
+                val damageRoughness = ((60f - state.engineHealthPct).coerceAtLeast(0f) / 60f).toDouble()
 
                 for (i in 0 until chunkSamples) {
                     smoothedRpm += (targetRpm - smoothedRpm) * 0.008
@@ -159,14 +167,20 @@ class EngineAudioSynthesizer {
 
                             val fundamental = sin(phase1)
                             val harmonic2 = sin(phase1 * 2.0) * (0.35 + load * 0.35)
-                            val harmonic3 = sin(phase1 * 3.0) * (0.15 + load * 0.28)
+                            val harmonic3 = sin(phase1 * 3.0) * (0.15 + load * 0.28 + if (state.isOverRevving) 0.35 else 0.0)
                             val subOrGrowl = sin(phase2) * if (isV8OrDeep) 0.45 else if (isRotary) 0.38 else 0.22
 
-                            val roughness = (Random.nextDouble() * 2.0 - 1.0) * (0.04 + load * 0.06) * exhaustBoost
-                            val rawEngine = (fundamental * 0.48 + harmonic2 + harmonic3 + subOrGrowl + roughness)
+                            val misfireDip = if (damageRoughness > 0.1 && Random.nextDouble() < damageRoughness * 0.06) 0.45 else 1.0
+                            val roughness = (Random.nextDouble() * 2.0 - 1.0) * (0.04 + load * 0.06 + damageRoughness * 0.12) * exhaustBoost
+                            val rawEngine = (fundamental * 0.48 + harmonic2 + harmonic3 + subOrGrowl + roughness) * misfireDip
                             val shaped = kotlin.math.tanh(rawEngine * (0.9 + load * 0.6))
                             val rpmVol = (0.16 + (smoothedRpm / car.effectiveRedlineRpm) * 0.16 + load * 0.15) * exhaustBoost
-                            sample += shaped * rpmVol.coerceAtMost(0.48)
+                            sample += shaped * rpmVol.coerceAtMost(0.52)
+
+                            // Metallic valve float / rod knock shimmer during money-shift over-rev
+                            if (state.isOverRevving) {
+                                sample += sin(phase1 * 7.5) * 0.16 + (Random.nextDouble() * 2.0 - 1.0) * 0.10
+                            }
                         }
                     }
 
@@ -202,7 +216,17 @@ class EngineAudioSynthesizer {
                         shiftClunkEnv *= 0.982f
                     }
 
-                    // 7. Turn Signal Relay Click
+                    // 7. Synchro Gear-Grind Crunch (clutchless / forced shift)
+                    if (grindCrunchEnv > 0.01f) {
+                        grindPhase += twoPi * 195.0 / sampleRate
+                        if (grindPhase > twoPi) grindPhase -= twoPi
+                        val toothPulse = if (sin(grindPhase * 0.21) > 0.0) 1.0 else 0.35
+                        val metallicRasp = (sin(grindPhase) * 0.5 + sin(grindPhase * 2.73) * 0.35 + (Random.nextDouble() * 2.0 - 1.0) * 0.45)
+                        sample += metallicRasp * toothPulse * grindCrunchEnv * 0.46
+                        grindCrunchEnv = (grindCrunchEnv - (1f / (sampleRate * 0.34f))).coerceAtLeast(0f)
+                    }
+
+                    // 8. Turn Signal Relay Click
                     if (blinkClickEnv > 0.01f) {
                         val tone = if (blinkPhaseOn) 0.25 else 0.18
                         sample += sin(i * 0.55) * blinkClickEnv * tone

@@ -25,12 +25,21 @@ service cloud.firestore {
       return val is int && val >= 0 && val <= 3;
     }
 
+    function isValidHealthPct(val) {
+      return val is number && val >= 0 && val <= 100;
+    }
+
+    function isValidDragTime(val) {
+      return val is number && val >= 0 && val <= 999;
+    }
+
     function isValidUserProfile(data) {
       return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
              data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
              data.coreBalance is number && data.coreBalance >= 0 && data.coreBalance <= 1000000000 &&
              data.totalDistanceKm is number && data.totalDistanceKm >= 0 && data.totalDistanceKm <= 10000000 &&
-             data.activeCarId is string && data.activeCarId.size() <= 128;
+             data.activeCarId is string && data.activeCarId.size() <= 128 &&
+             (!('nextRentalAllowedAtMs' in data) || (data.nextRentalAllowedAtMs is int && data.nextRentalAllowedAtMs >= 0));
     }
 
     function isValidOwnedCar(data) {
@@ -44,7 +53,13 @@ service cloud.firestore {
              isValidUpgradeStage(data.exhaustLevel) &&
              isValidUpgradeStage(data.transmissionLevel) &&
              isValidUpgradeStage(data.weightLevel) &&
-             isValidUpgradeStage(data.tiresBrakesLevel);
+             isValidUpgradeStage(data.tiresBrakesLevel) &&
+             (!('engineHealthPct' in data) || isValidHealthPct(data.engineHealthPct)) &&
+             (!('gearboxHealthPct' in data) || isValidHealthPct(data.gearboxHealthPct)) &&
+             (!('bestZeroToHundredSec' in data) || isValidDragTime(data.bestZeroToHundredSec)) &&
+             (!('bestQuarterMileSec' in data) || isValidDragTime(data.bestQuarterMileSec)) &&
+             (!('rentalPass' in data) || data.rentalPass is bool) &&
+             (!('rentalExpiresAtMs' in data) || (data.rentalExpiresAtMs is int && data.rentalExpiresAtMs >= 0));
     }
 
     match /users/{userId} {
@@ -61,7 +76,7 @@ service cloud.firestore {
                        ]) &&
                        incoming().keys().hasOnly([
                          'userId', 'displayName', 'coreBalance', 'totalDistanceKm',
-                         'activeCarId', 'createdAt', 'updatedAt'
+                         'activeCarId', 'nextRentalAllowedAtMs', 'createdAt', 'updatedAt'
                        ]) &&
                        incoming().createdAt is timestamp &&
                        incoming().createdAt <= request.time &&
@@ -78,7 +93,8 @@ service cloud.firestore {
                        incoming().updatedAt <= request.time &&
                        isValidUserProfile(incoming()) &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
-                         'displayName', 'coreBalance', 'totalDistanceKm', 'activeCarId', 'updatedAt'
+                         'displayName', 'coreBalance', 'totalDistanceKm', 'activeCarId',
+                         'nextRentalAllowedAtMs', 'updatedAt'
                        ]);
 
       allow delete: if isSignedIn() && request.auth.uid == userId && isValidId(userId);
@@ -102,7 +118,10 @@ service cloud.firestore {
                            'userId', 'carModelId', 'purchasedPrice', 'odometerKm',
                            'transmissionMode', 'ecuLevel', 'forcedInductionLevel',
                            'exhaustLevel', 'transmissionLevel', 'weightLevel',
-                           'tiresBrakesLevel', 'createdAt', 'updatedAt'
+                           'tiresBrakesLevel', 'engineHealthPct', 'gearboxHealthPct',
+                           'bestZeroToHundredSec', 'bestQuarterMileSec',
+                           'rentalPass', 'rentalExpiresAtMs',
+                           'createdAt', 'updatedAt'
                          ]) &&
                          incoming().createdAt is timestamp &&
                          incoming().createdAt <= request.time &&
@@ -124,7 +143,9 @@ service cloud.firestore {
                          incoming().diff(existing()).affectedKeys().hasOnly([
                            'odometerKm', 'transmissionMode', 'ecuLevel',
                            'forcedInductionLevel', 'exhaustLevel', 'transmissionLevel',
-                           'weightLevel', 'tiresBrakesLevel', 'updatedAt'
+                           'weightLevel', 'tiresBrakesLevel', 'engineHealthPct',
+                           'gearboxHealthPct', 'bestZeroToHundredSec', 'bestQuarterMileSec',
+                           'updatedAt'
                          ]);
 
         allow delete: if isSignedIn() && request.auth.uid == userId && isValidId(userId) && isValidId(ownedCarId);

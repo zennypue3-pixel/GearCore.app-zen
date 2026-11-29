@@ -8,6 +8,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,6 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DirectionsCar
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -38,7 +40,9 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -57,8 +61,11 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.model.CarSpec
 import com.example.model.OwnedCar
+import com.example.model.RentalPassOption
 import com.example.model.TunedCarSpec
 import com.example.ui.formatCore
+import com.example.ui.formatCountdown
+import kotlinx.coroutines.delay
 import com.example.ui.theme.AmberGlow
 import com.example.ui.theme.CarbonElevated
 import com.example.ui.theme.CarbonSurface
@@ -78,12 +85,28 @@ fun CarSpecsDialog(
     ownedCar: OwnedCar?,
     coreBalance: Double,
     isMutating: Boolean,
+    hasActiveRental: Boolean = false,
+    nextRentalAllowedAtMs: Long = 0L,
     onDismiss: () -> Unit,
     onBuyCar: ((CarSpec) -> Unit)? = null,
+    onRentCar: ((CarSpec, RentalPassOption) -> Unit)? = null,
+    onSettleRental: ((OwnedCar) -> Unit)? = null,
     onDriveCar: ((OwnedCar) -> Unit)? = null,
     onTuneCar: ((OwnedCar) -> Unit)? = null
 ) {
     var showMechanicSpecs by remember { mutableStateOf(false) }
+    var selectedPass by remember { mutableStateOf(RentalPassOption.ONE_HOUR) }
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
+    val needsLiveClock = (ownedCar?.rentalPass == true) || nextRentalAllowedAtMs > nowMs
+    LaunchedEffect(needsLiveClock, ownedCar?.rentalExpiresAtMs, nextRentalAllowedAtMs) {
+        if (needsLiveClock) {
+            while (true) {
+                nowMs = System.currentTimeMillis()
+                delay(1000L)
+            }
+        }
+    }
 
     val tuned = remember(carSpec, ownedCar) {
         TunedCarSpec(
@@ -154,15 +177,37 @@ fun CarSpecsDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    val rentalRemMs = if (ownedCar?.rentalPass == true) {
+                        (ownedCar.rentalExpiresAtMs - nowMs).coerceAtLeast(0L)
+                    } else 0L
+                    Column {
+                        Text(
+                            text = when {
+                                ownedCar?.rentalPass == true -> "RENTAL PASS · ${formatCountdown(rentalRemMs)} LEFT"
+                                ownedCar != null -> "IN YOUR GARAGE"
+                                else -> "1:1 USD PRICE"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (ownedCar?.rentalPass == true) ElectricCyan else SlateMuted
+                        )
+                        Text(
+                            text = if (ownedCar?.rentalPass == true) {
+                                "Payout tier: ${"%.2fx".format(tuned.effectiveEarningMultiplier)} (half class rate)"
+                            } else {
+                                "Payout tier: ${"%.2fx".format(carSpec.classEarningMultiplier)} class multiplier"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = AmberGlow
+                        )
+                    }
                     Text(
-                        text = if (ownedCar != null) "IN YOUR GARAGE" else "1:1 USD PRICE",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = SlateMuted
-                    )
-                    Text(
-                        text = "§${formatCore(carSpec.priceCore)} core",
+                        text = if (ownedCar?.rentalPass == true) {
+                            "Fee §${formatCore(tuned.rentalDamageSettlementCore())}"
+                        } else {
+                            "§${formatCore(carSpec.priceCore)} core"
+                        },
                         style = MaterialTheme.typography.titleMedium,
-                        color = EmeraldCore,
+                        color = if (ownedCar?.rentalPass == true) AmberGlow else EmeraldCore,
                         fontWeight = FontWeight.Bold
                     )
                 }
@@ -297,66 +342,221 @@ fun CarSpecsDialog(
                         MechanicRow("Brake Rotors (F / R)", "${carSpec.frontBrakeRotorMm} mm / ${carSpec.rearBrakeRotorMm} mm")
                         MechanicRow("Tire Compound & Grip", "${carSpec.tireCompound} (μ ${"%.2f".format(tuned.effectiveTireGripMu)})")
                         MechanicRow("Fuel / Energy Capacity", if (tuned.isElectric) "${carSpec.fuelTankLiters} kWh" else "${carSpec.fuelTankLiters} L")
+                        MechanicRow("Synchro Durability", "%.2fx".format(tuned.synchroDurability))
+                        MechanicRow("Over-Rev Tolerance", "%.2fx".format(tuned.overRevTolerance))
+                        MechanicRow("Cooling Capacity", "%.2fx".format(tuned.coolingCapacity))
+                        MechanicRow("Service Cost Tier", "${"%.2fx".format(tuned.classRepairMultiplier)} (${carSpec.carClass.displayName})")
+                        if (ownedCar != null) {
+                            HorizontalDivider(color = MetalBorder)
+                            MechanicRow("Engine / Gearbox Health", "${ownedCar.engineHealthPct.toInt()}% / ${ownedCar.gearboxHealthPct.toInt()}%")
+                            MechanicRow(
+                                "Best 0–100 km/h",
+                                if (ownedCar.bestZeroToHundredSec > 0.0) "%.2f s".format(ownedCar.bestZeroToHundredSec) else "Not Recorded"
+                            )
+                            MechanicRow(
+                                "Best 1/4 Mile ET",
+                                if (ownedCar.bestQuarterMileSec > 0.0) "%.2f s".format(ownedCar.bestQuarterMileSec) else "Not Recorded"
+                            )
+                        }
+                    }
+                }
+
+                // Hourly Rental Pass Section (Dealership only)
+                if (ownedCar == null && onRentCar != null) {
+                    val rentalMult = (carSpec.classEarningMultiplier * 0.5).coerceAtLeast(1.0)
+                    val maxDamageFee = (carSpec.priceCore.coerceAtLeast(12000.0) * 0.125 * tuned.classRepairMultiplier)
+                    val selectedCost = carSpec.rentalPriceCore(selectedPass)
+                    val cooldownRemMs = (nextRentalAllowedAtMs - nowMs).coerceAtLeast(0L)
+                    val canRent = !hasActiveRental && cooldownRemMs <= 0L && coreBalance >= selectedCost && !isMutating
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(CarbonSurfaceVariant)
+                            .border(1.dp, ElectricCyan.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Schedule,
+                                    contentDescription = null,
+                                    tint = ElectricCyan
+                                )
+                                Text(
+                                    text = "HOURLY RENTAL PASS",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = ElectricCyan,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            SpecBadge("${"%.2fx".format(rentalMult)} PAY (½)", AmberGlow)
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            RentalPassOption.entries.forEach { pass ->
+                                val isSelected = selectedPass == pass
+                                val passCost = carSpec.rentalPriceCore(pass)
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (isSelected) ElectricCyan.copy(alpha = 0.18f) else CarbonSurface)
+                                        .border(
+                                            width = if (isSelected) 1.5.dp else 1.dp,
+                                            color = if (isSelected) ElectricCyan else MetalBorder,
+                                            shape = RoundedCornerShape(10.dp)
+                                        )
+                                        .clickable { selectedPass = pass }
+                                        .padding(vertical = 8.dp, horizontal = 6.dp)
+                                        .testTag("rental_pass_${pass.hours}h")
+                                ) {
+                                    Text(
+                                        text = pass.label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (isSelected) ElectricCyan else MaterialTheme.colorScheme.onSurface,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = "§${formatCore(passCost)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (coreBalance >= passCost) EmeraldCore else SlateMuted,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+
+                        Text(
+                            text = "Max 1 active rental · 15m cooldown after return · Damage fee up to §${formatCore(maxDamageFee)} (${carSpec.carClass.displayName}) · Multipliers halved vs owned",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SlateMuted
+                        )
+
+                        Button(
+                            onClick = { onRentCar(carSpec, selectedPass) },
+                            enabled = canRent,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (canRent) ElectricCyan else CarbonElevated,
+                                contentColor = DarkTextOnCyan
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("rent_car_button_${carSpec.id}")
+                        ) {
+                            Text(
+                                text = when {
+                                    hasActiveRental -> "Rental Limit: Return Active Rental First"
+                                    cooldownRemMs > 0L -> "Rental Cooldown: ${formatCountdown(cooldownRemMs)}"
+                                    coreBalance < selectedCost -> "Need §${formatCore(selectedCost - coreBalance)} more to rent"
+                                    else -> "Rent ${selectedPass.label} — §${formatCore(selectedCost)}"
+                                },
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                 }
 
                 // Action Buttons
-                Row(
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (ownedCar == null && onBuyCar != null) {
-                        val canAfford = coreBalance >= carSpec.priceCore
-                        Button(
-                            onClick = { onBuyCar(carSpec) },
-                            enabled = canAfford && !isMutating,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (canAfford) EmeraldCore else CarbonElevated,
-                                contentColor = DarkTextOnCyan
-                            ),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(50.dp)
-                                .testTag("buy_car_button_${carSpec.id}")
-                        ) {
-                            Text(
-                                text = if (canAfford) "Buy Car — §${formatCore(carSpec.priceCore)}" else "Need §${formatCore(carSpec.priceCore - coreBalance)} more core",
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    } else if (ownedCar != null) {
-                        if (onTuneCar != null) {
-                            OutlinedButton(
-                                onClick = { onTuneCar(ownedCar) },
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(50.dp)
-                                    .testTag("tune_from_specs_button")
-                            ) {
-                                Icon(Icons.Rounded.Build, contentDescription = null)
-                                Spacer(Modifier.width(6.dp))
-                                Text("Tune")
-                            }
-                        }
-                        if (onDriveCar != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        if (ownedCar == null && onBuyCar != null) {
+                            val canAfford = coreBalance >= carSpec.priceCore
                             Button(
-                                onClick = { onDriveCar(ownedCar) },
+                                onClick = { onBuyCar(carSpec) },
+                                enabled = canAfford && !isMutating,
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = ElectricCyan,
+                                    containerColor = if (canAfford) EmeraldCore else CarbonElevated,
                                     contentColor = DarkTextOnCyan
                                 ),
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
-                                    .weight(1f)
+                                    .fillMaxWidth()
                                     .height(50.dp)
-                                    .testTag("drive_from_specs_button")
+                                    .testTag("buy_car_button_${carSpec.id}")
                             ) {
-                                Icon(Icons.Rounded.DirectionsCar, contentDescription = null)
-                                Spacer(Modifier.width(6.dp))
-                                Text("Drive", fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = if (canAfford) "Buy Permanently — §${formatCore(carSpec.priceCore)}" else "Need §${formatCore(carSpec.priceCore - coreBalance)} to buy",
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
+                        } else if (ownedCar != null) {
+                            if (onTuneCar != null) {
+                                OutlinedButton(
+                                    onClick = { onTuneCar(ownedCar) },
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(50.dp)
+                                        .testTag("tune_from_specs_button")
+                                ) {
+                                    Icon(Icons.Rounded.Build, contentDescription = null)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(if (ownedCar.rentalPass) "Service" else "Tune")
+                                }
+                            }
+                            if (onDriveCar != null) {
+                                Button(
+                                    onClick = { onDriveCar(ownedCar) },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = ElectricCyan,
+                                        contentColor = DarkTextOnCyan
+                                    ),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(50.dp)
+                                        .testTag("drive_from_specs_button")
+                                ) {
+                                    Icon(Icons.Rounded.DirectionsCar, contentDescription = null)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Drive", fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+
+                    if (ownedCar != null && ownedCar.rentalPass && onSettleRental != null) {
+                        val damageFee = tuned.rentalDamageSettlementCore()
+                        OutlinedButton(
+                            onClick = { onSettleRental(ownedCar) },
+                            enabled = !isMutating,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("settle_rental_from_specs_button")
+                        ) {
+                            Text(
+                                text = if (damageFee > 0.5) {
+                                    "Return Rental & Pay §${formatCore(minOf(coreBalance, damageFee))} Damage"
+                                } else {
+                                    "Return Rental Early (No Damage Fee)"
+                                },
+                                color = AmberGlow,
+                                fontWeight = FontWeight.Bold
+                            )
                         }
                     }
                 }

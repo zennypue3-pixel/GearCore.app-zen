@@ -2,6 +2,7 @@ package com.example.ui
 
 import android.app.Activity
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.util.Log
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -35,6 +36,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -43,10 +45,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -73,7 +76,9 @@ import com.google.firebase.Firebase
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
@@ -188,7 +193,21 @@ fun AuthScreen(
     var isSigningIn by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
+    val heroBitmap by produceState<ImageBitmap?>(initialValue = null, context) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
+                BitmapFactory.decodeResource(
+                    context.resources,
+                    R.drawable.img_cockpit_hero_1795942673596,
+                    opts
+                )?.asImageBitmap()
+            }.getOrNull()
+        }
+    }
+
     LaunchedEffect(Unit) {
+        delay(80L)
         attemptAutoSignIn(
             context = context,
             credentialManager = credentialManager,
@@ -224,14 +243,17 @@ fun AuthScreen(
                     .fillMaxWidth()
                     .height(210.dp)
                     .clip(RoundedCornerShape(22.dp))
+                    .background(CarbonSurfaceVariant)
                     .border(1.dp, MetalBorder, RoundedCornerShape(22.dp))
             ) {
-                Image(
-                    painter = painterResource(id = R.drawable.img_cockpit_hero_1795942673596),
-                    contentDescription = "CoreDrive dark motorsport garage",
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Crop
-                )
+                heroBitmap?.let { bmp ->
+                    Image(
+                        bitmap = bmp,
+                        contentDescription = "CoreDrive dark motorsport garage",
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop
+                    )
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxSize()

@@ -10,6 +10,7 @@
         "coreBalance": { "type": "number", "description": "Current core (§) currency balance, 1:1 USD." },
         "totalDistanceKm": { "type": "number", "description": "Cumulative kilometers driven across all cars." },
         "activeCarId": { "type": "string", "description": "Document ID of the currently selected garage car." },
+        "nextRentalAllowedAtMs": { "type": "integer", "description": "Epoch milliseconds when the player may start their next rental (cooldown anti-spam)." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
       },
@@ -39,6 +40,12 @@
         "transmissionLevel": { "type": "integer", "description": "Transmission & Diff upgrade stage (0-3)." },
         "weightLevel": { "type": "integer", "description": "Weight reduction stage (0-3)." },
         "tiresBrakesLevel": { "type": "integer", "description": "Tires & Brakes upgrade stage (0-3)." },
+        "engineHealthPct": { "type": "number", "description": "Current engine mechanical health percentage (0-100)." },
+        "gearboxHealthPct": { "type": "number", "description": "Current gearbox synchro health percentage (0-100)." },
+        "bestZeroToHundredSec": { "type": "number", "description": "Best recorded 0-100 km/h sprint in seconds (0 if unset)." },
+        "bestQuarterMileSec": { "type": "number", "description": "Best recorded quarter-mile ET in seconds (0 if unset)." },
+        "rentalPass": { "type": "boolean", "description": "True if this garage entry is a timed rental pass." },
+        "rentalExpiresAtMs": { "type": "integer", "description": "Epoch milliseconds when the real-time rental expires (0 if owned)." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
       },

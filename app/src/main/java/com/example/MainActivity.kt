@@ -23,18 +23,27 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        setContent {
+            CoreDriveTheme {
+                AppContent()
+            }
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            display?.supportedModes
-                ?.maxByOrNull { it.refreshRate }
-                ?.let { bestMode ->
+            window.decorView.post {
+                val activeDisplay = display ?: return@post
+                val currentMode = activeDisplay.mode
+                val bestMode = activeDisplay.supportedModes
+                    .filter {
+                        it.physicalWidth == currentMode.physicalWidth &&
+                            it.physicalHeight == currentMode.physicalHeight &&
+                            it.refreshRate > currentMode.refreshRate + 1f
+                    }
+                    .maxByOrNull { it.refreshRate }
+                if (bestMode != null && window.attributes.preferredDisplayModeId != bestMode.modeId) {
                     window.attributes = window.attributes.apply {
                         preferredDisplayModeId = bestMode.modeId
                     }
                 }
-        }
-        setContent {
-            CoreDriveTheme {
-                AppContent()
             }
         }
     }

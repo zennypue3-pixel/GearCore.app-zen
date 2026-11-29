@@ -133,16 +133,29 @@ fun MainShell(
         BackHandler { activeTab = AppTab.COCKPIT }
     }
 
+    val currentData = (uiState as? UiState.Success)?.data
+    val coreBalance = currentData?.profile?.coreBalance ?: 25000.0
+    val activeCar = currentData?.activeCar
+
+    // Automatically settle and return any active rental when its pass expires in real time
+    LaunchedEffect(currentData?.ownedCars) {
+        val activeRental = currentData?.ownedCars?.firstOrNull { it.rentalPass } ?: return@LaunchedEffect
+        while (true) {
+            val remainingMs = activeRental.rentalExpiresAtMs - System.currentTimeMillis()
+            if (remainingMs <= 0L) {
+                viewModel.settleAndReturnRental(activeRental.id, expiredAutomatically = true)
+                break
+            }
+            delay(minOf(remainingMs + 150L, 15_000L))
+        }
+    }
+
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(ObsidianBg)
     ) {
         val useRail = maxWidth > maxHeight && maxWidth >= 600.dp
-
-        val currentData = (uiState as? UiState.Success)?.data
-        val coreBalance = currentData?.profile?.coreBalance ?: 25000.0
-        val activeCar = currentData?.activeCar
 
         Scaffold(
             containerColor = ObsidianBg,
@@ -250,21 +263,49 @@ fun MainShell(
                             when (activeTab) {
                                 AppTab.COCKPIT -> CockpitScreen(
                                     activeCar = data.activeCar,
+                                    ownedCars = data.ownedCars,
+                                    coreBalance = data.profile.coreBalance,
+                                    isMutating = isMutating,
                                     onOpenDealership = { activeTab = AppTab.DEALERSHIP },
+                                    onOpenGarage = { activeTab = AppTab.GARAGE },
                                     onSwapTransmissionMode = { carId, mode ->
                                         viewModel.switchTransmission(carId, mode)
                                     },
-                                    onSyncEarnings = { carId, earned, dist ->
-                                        viewModel.commitDriveEarnings(carId, earned, dist)
+                                    onSyncTelemetry = { carId, batch ->
+                                        viewModel.commitDriveTelemetry(carId, batch)
+                                    },
+                                    onRepairCar = { carId, repairEng, repairGbx, cost, targetPct, engPct, gbxPct, onRepaired ->
+                                        viewModel.repairCar(
+                                            ownedCarId = carId,
+                                            repairEngine = repairEng,
+                                            repairGearbox = repairGbx,
+                                            costCore = cost,
+                                            targetHealthPct = targetPct,
+                                            localEngineHealthPct = engPct,
+                                            localGearboxHealthPct = gbxPct,
+                                            onRepaired = onRepaired
+                                        )
+                                    },
+                                    onSettleRental = { rentalId ->
+                                        viewModel.settleAndReturnRental(rentalId)
+                                    },
+                                    onClaimRecoveryLoaner = {
+                                        viewModel.claimRecoveryLoanerCar()
                                     }
                                 )
 
                                 AppTab.DEALERSHIP -> DealershipScreen(
                                     coreBalance = data.profile.coreBalance,
                                     ownedCars = data.ownedCars,
+                                    nextRentalAllowedAtMs = data.profile.nextRentalAllowedAtMs,
                                     isMutating = isMutating,
                                     onBuyCar = { carSpec ->
                                         viewModel.buyCar(carSpec) {
+                                            activeTab = AppTab.COCKPIT
+                                        }
+                                    },
+                                    onRentCar = { carSpec, pass ->
+                                        viewModel.rentCar(carSpec, pass) {
                                             activeTab = AppTab.COCKPIT
                                         }
                                     }
@@ -274,6 +315,7 @@ fun MainShell(
                                     ownedCars = data.ownedCars,
                                     activeCarId = data.activeCar?.owned?.id ?: "",
                                     coreBalance = data.profile.coreBalance,
+                                    nextRentalAllowedAtMs = data.profile.nextRentalAllowedAtMs,
                                     isMutating = isMutating,
                                     onSelectActiveCar = { carId ->
                                         viewModel.selectActiveCar(carId)
@@ -286,10 +328,21 @@ fun MainShell(
                                     onPurchaseUpgrade = { owned, cat, stage, cost ->
                                         viewModel.purchaseUpgrade(owned, cat, stage, cost)
                                     },
+                                    onRepairCar = { carId, repairEng, repairGbx, cost, targetPct ->
+                                        viewModel.repairCar(carId, repairEng, repairGbx, cost, targetPct)
+                                    },
                                     onSwapTransmission = { carId, mode ->
                                         viewModel.switchTransmission(carId, mode)
                                     },
-                                    onOpenDealership = { activeTab = AppTab.DEALERSHIP }
+                                    onSettleRental = { rentalId ->
+                                        viewModel.settleAndReturnRental(rentalId)
+                                    },
+                                    onOpenDealership = { activeTab = AppTab.DEALERSHIP },
+                                    onClaimRecoveryLoaner = {
+                                        viewModel.claimRecoveryLoanerCar {
+                                            activeTab = AppTab.COCKPIT
+                                        }
+                                    }
                                 )
                             }
                         }
@@ -321,12 +374,19 @@ fun MainShell(
     }
 
     inspectActiveCar?.let { tuned ->
+        val successData = (uiState as? UiState.Success)?.data
         CarSpecsDialog(
             carSpec = tuned.base,
             ownedCar = tuned.owned,
-            coreBalance = (uiState as? UiState.Success)?.data?.profile?.coreBalance ?: 0.0,
+            coreBalance = successData?.profile?.coreBalance ?: 0.0,
             isMutating = isMutating,
+            hasActiveRental = successData?.ownedCars?.any { it.rentalPass } ?: false,
+            nextRentalAllowedAtMs = successData?.profile?.nextRentalAllowedAtMs ?: 0L,
             onDismiss = { inspectActiveCar = null },
+            onSettleRental = {
+                inspectActiveCar = null
+                viewModel.settleAndReturnRental(tuned.owned.id)
+            },
             onTuneCar = {
                 inspectActiveCar = null
                 activeTab = AppTab.GARAGE
@@ -359,8 +419,9 @@ private fun CoreTopBar(
                 fontWeight = FontWeight.Bold
             )
             if (activeCar != null) {
+                val prefix = if (activeCar.isRental) "[RENTAL] " else ""
                 Text(
-                    text = "${activeCar.base.brand} ${activeCar.base.model} · ${activeCar.effectivePeakHp} HP",
+                    text = "$prefix${activeCar.base.brand} ${activeCar.base.model} · ${activeCar.effectivePeakHp} HP",
                     style = MaterialTheme.typography.labelSmall,
                     color = SlateMuted,
                     maxLines = 1,

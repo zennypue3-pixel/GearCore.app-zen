@@ -139,19 +139,45 @@ test("Owner: can buy car, list empty/populated garage, and upgrade in real time"
   // Empty garage list succeeds without undefined property error
   await assertSucceeds(garageCol.get());
 
-  // Create car (no @DocumentId `id` field in payload)
-  await assertSucceeds(garageCol.doc("car_1").set(validCarPayload(ALICE_UID)));
+  // Create car with full mechanical health & drag PB fields (no @DocumentId `id` field)
+  await assertSucceeds(
+    garageCol.doc("car_1").set(
+      validCarPayload(ALICE_UID, {
+        engineHealthPct: 100.0,
+        gearboxHealthPct: 100.0,
+        bestZeroToHundredSec: 0.0,
+        bestQuarterMileSec: 0.0,
+      })
+    )
+  );
+
+  // Legacy car payload without optional health/drag fields still succeeds
+  await assertSucceeds(garageCol.doc("car_legacy").set(validCarPayload(ALICE_UID)));
 
   // Populated garage list succeeds
   await assertSucceeds(garageCol.get());
 
-  // Real-time upgrade + transmission swap + odometer update
+  // Real-time upgrade + transmission swap + odometer + mechanical health + drag PB update
   await assertSucceeds(
     garageCol.doc("car_1").update({
       ecuLevel: 2,
       forcedInductionLevel: 1,
       transmissionMode: "AUTOMATIC",
       odometerKm: 42.5,
+      engineHealthPct: 68.4,
+      gearboxHealthPct: 51.0,
+      bestZeroToHundredSec: 3.45,
+      bestQuarterMileSec: 11.42,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Legacy car adding health and drag PB fields succeeds
+  await assertSucceeds(
+    garageCol.doc("car_legacy").update({
+      engineHealthPct: 92.0,
+      gearboxHealthPct: 84.5,
+      bestZeroToHundredSec: 4.12,
       updatedAt: new Date(Date.now() - 1000),
     })
   );
@@ -160,6 +186,32 @@ test("Owner: can buy car, list empty/populated garage, and upgrade in real time"
   await assertFails(
     garageCol.doc("car_1").update({
       ecuLevel: 4,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Reject invalid health (< 0 or > 100) and invalid drag times (< 0 or > 999)
+  await assertFails(
+    garageCol.doc("car_1").update({
+      engineHealthPct: -5.0,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(
+    garageCol.doc("car_1").update({
+      gearboxHealthPct: 105.0,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(
+    garageCol.doc("car_1").update({
+      bestZeroToHundredSec: -0.5,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(
+    garageCol.doc("car_1").update({
+      bestQuarterMileSec: 1200.0,
       updatedAt: new Date(Date.now() - 500),
     })
   );
@@ -226,3 +278,76 @@ test("Cross-user isolation: Bob cannot read, list, create, or update Alice's dat
       .set(validCarPayload(BOB_UID))
   );
 });
+
+test("Owner: can create and settle hourly rental pass, while invalid rental fields are rejected", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const garageCol = aliceDb.collection("users").doc(ALICE_UID).collection("garage");
+  const expiresAt = Date.now() + 3600 * 1000;
+
+  await assertSucceeds(
+    garageCol.doc("rental_1").set(
+      validCarPayload(ALICE_UID, {
+        carModelId: "bugatti_chiron_pur_sport",
+        purchasedPrice: 61200.0,
+        engineHealthPct: 100.0,
+        gearboxHealthPct: 100.0,
+        rentalPass: true,
+        rentalExpiresAtMs: expiresAt,
+      })
+    )
+  );
+
+  // Damage can be recorded on rental pass
+  await assertSucceeds(
+    garageCol.doc("rental_1").update({
+      engineHealthPct: 62.5,
+      gearboxHealthPct: 48.0,
+      odometerKm: 12.4,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Rental pass flags cannot be mutated after creation
+  await assertFails(
+    garageCol.doc("rental_1").update({
+      rentalPass: false,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Reject negative expiry or non-bool rentalPass
+  await assertFails(
+    garageCol.doc("rental_bad").set(
+      validCarPayload(ALICE_UID, {
+        rentalPass: true,
+        rentalExpiresAtMs: -100,
+      })
+    )
+  );
+  await assertFails(
+    garageCol.doc("rental_bad2").set(
+      validCarPayload(ALICE_UID, {
+        rentalPass: "true",
+        rentalExpiresAtMs: expiresAt,
+      })
+    )
+  );
+
+  // Owner can set rental cooldown on profile and delete rental on expiry/return
+  const aliceProfile = aliceDb.collection("users").doc(ALICE_UID);
+  await assertSucceeds(aliceProfile.set(validProfilePayload(ALICE_UID)));
+  await assertSucceeds(
+    aliceProfile.update({
+      nextRentalAllowedAtMs: Date.now() + 900000,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(
+    aliceProfile.update({
+      nextRentalAllowedAtMs: -1,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertSucceeds(garageCol.doc("rental_1").delete());
+});
+

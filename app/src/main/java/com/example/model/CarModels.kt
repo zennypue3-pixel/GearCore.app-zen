@@ -34,6 +34,18 @@ enum class TransmissionMode(val displayName: String) {
     AUTOMATIC("Automatic")
 }
 
+enum class RentalPassOption(
+    val hours: Int,
+    val label: String,
+    val priceMultiplier: Double
+) {
+    ONE_HOUR(1, "1 Hour", 1.0),
+    THREE_HOURS(3, "3 Hours", 2.5),
+    TWENTY_FOUR_HOURS(24, "24 Hours", 8.0);
+
+    val durationMs: Long get() = hours * 3_600_000L
+}
+
 enum class Drivetrain(val label: String) {
     FWD("FWD"),
     RWD("RWD"),
@@ -106,6 +118,24 @@ data class CarSpec(
     val accentHex: Long
 ) {
     val fullName: String get() = "$year $brand $model"
+
+    val classEarningMultiplier: Double
+        get() = when (carClass) {
+            CarClass.CITY_KEI -> 1.0
+            CarClass.HOT_HATCH -> 1.3
+            CarClass.OFF_ROAD -> 1.35
+            CarClass.SEDAN -> 1.6
+            CarClass.MUSCLE -> 1.75
+            CarClass.SPORTS -> 2.1
+            CarClass.SUPERCAR -> 3.5
+            CarClass.HYPERCAR -> 5.5
+        }
+
+    fun rentalPriceCore(pass: RentalPassOption): Double {
+        val hourlyBase = (kotlin.math.round((priceCore * 0.018) / 50.0) * 50.0).coerceAtLeast(450.0)
+        val raw = hourlyBase * pass.priceMultiplier
+        return (kotlin.math.round(raw / 50.0) * 50.0).coerceAtLeast(450.0)
+    }
 }
 
 data class TunedCarSpec(
@@ -174,6 +204,131 @@ data class TunedCarSpec(
             return (base.zeroToHundredSec * factor).coerceAtLeast(1.7)
         }
 
+    val engineHealthPct: Float get() = owned.engineHealthPct.toFloat().coerceIn(0f, 100f)
+    val gearboxHealthPct: Float get() = owned.gearboxHealthPct.toFloat().coerceIn(0f, 100f)
+    val bestZeroToHundredSec: Double get() = owned.bestZeroToHundredSec.coerceAtLeast(0.0)
+    val bestQuarterMileSec: Double get() = owned.bestQuarterMileSec.coerceAtLeast(0.0)
+
+    /** Higher means synchros resist clutchless gear grinds better. */
+    val synchroDurability: Double
+        get() {
+            if (isElectric) return 99.0
+            val classBase = when (base.carClass) {
+                CarClass.OFF_ROAD -> 1.25
+                CarClass.CITY_KEI -> 1.20
+                CarClass.SEDAN -> 1.05
+                CarClass.HOT_HATCH -> 1.00
+                CarClass.MUSCLE -> 0.95
+                CarClass.SPORTS -> 0.85
+                CarClass.SUPERCAR -> 0.62
+                CarClass.HYPERCAR -> 0.50
+            }
+            return (classBase + transStage * 0.24).coerceAtLeast(0.45)
+        }
+
+    /** Higher means bottom-end & valvetrain tolerate accidental money-shift over-revs better. */
+    val overRevTolerance: Double
+        get() {
+            if (isElectric) return 1.65 + ecuStage * 0.15
+            val classBase = when (base.carClass) {
+                CarClass.CITY_KEI -> 1.25
+                CarClass.OFF_ROAD -> 1.20
+                CarClass.HOT_HATCH -> 1.05
+                CarClass.SEDAN -> 1.00
+                CarClass.MUSCLE -> 0.92
+                CarClass.SPORTS -> 0.86
+                CarClass.SUPERCAR -> 0.64
+                CarClass.HYPERCAR -> 0.50
+            }
+            return (classBase + ecuStage * 0.14 + exhaustStage * 0.08).coerceAtLeast(0.45)
+        }
+
+    /** Higher means better radiator & intercooler heat rejection under high RPM/boost. */
+    val coolingCapacity: Double
+        get() {
+            val classBase = when (base.carClass) {
+                CarClass.OFF_ROAD -> 1.22
+                CarClass.CITY_KEI -> 1.15
+                CarClass.SEDAN -> 1.05
+                CarClass.HOT_HATCH -> 1.00
+                CarClass.SPORTS -> 0.95
+                CarClass.MUSCLE -> 0.90
+                CarClass.SUPERCAR -> 0.85
+                CarClass.HYPERCAR -> 0.82
+            }
+            val heatLoadPenalty = if (isElectric) 0.0 else fiStage * 0.06
+            return (classBase + exhaustStage * 0.12 + weightStage * 0.05 - heatLoadPenalty).coerceAtLeast(0.65)
+        }
+
+    val classRepairMultiplier: Double
+        get() = when (base.carClass) {
+            CarClass.CITY_KEI -> 0.70
+            CarClass.HOT_HATCH -> 0.85
+            CarClass.OFF_ROAD -> 0.90
+            CarClass.SEDAN -> 1.00
+            CarClass.MUSCLE -> 1.05
+            CarClass.SPORTS -> 1.25
+            CarClass.SUPERCAR -> 2.10
+            CarClass.HYPERCAR -> 3.00
+        }
+
+    fun engineRebuildCostCore(currentHealthPct: Float = engineHealthPct): Double {
+        val damageFrac = ((100f - currentHealthPct.coerceIn(0f, 100f)) / 100f).toDouble()
+        if (damageFrac <= 0.005) return 0.0
+        val fullRebuild = (base.priceCore.coerceAtLeast(12000.0) * 0.075 * classRepairMultiplier).coerceAtLeast(650.0)
+        val raw = fullRebuild * damageFrac
+        return (kotlin.math.round(raw / 50.0) * 50.0).coerceAtLeast(100.0)
+    }
+
+    fun gearboxRebuildCostCore(currentHealthPct: Float = gearboxHealthPct): Double {
+        val damageFrac = ((100f - currentHealthPct.coerceIn(0f, 100f)) / 100f).toDouble()
+        if (damageFrac <= 0.005) return 0.0
+        val fullRebuild = (base.priceCore.coerceAtLeast(12000.0) * 0.05 * classRepairMultiplier).coerceAtLeast(450.0)
+        val raw = fullRebuild * damageFrac
+        return (kotlin.math.round(raw / 50.0) * 50.0).coerceAtLeast(100.0)
+    }
+
+    val isRental: Boolean get() = owned.rentalPass
+    val rentalExpiresAtMs: Long get() = owned.rentalExpiresAtMs
+    val isRentalExpired: Boolean
+        get() = isRental && rentalExpiresAtMs > 0L && System.currentTimeMillis() >= rentalExpiresAtMs
+
+    val classEarningMultiplier: Double get() = base.classEarningMultiplier
+
+    /** Rented cars earn half the class multiplier bonus compared to owned vehicles. */
+    val effectiveEarningMultiplier: Double
+        get() = if (isRental) {
+            (base.classEarningMultiplier * 0.5).coerceAtLeast(1.0)
+        } else {
+            base.classEarningMultiplier
+        }
+
+    /** Rented cars build streak at half rate (1.0x..2.0x) vs owned cars (1.0x..3.0x). */
+    val streakStepBonus: Double get() = if (isRental) 0.125 else 0.25
+    val maxStreakMultiplier: Double get() = if (isRental) 2.0 else 3.0
+
+    fun rentalDamageSettlementCore(
+        engPct: Float = engineHealthPct,
+        gbxPct: Float = gearboxHealthPct
+    ): Double {
+        if (!isRental) return 0.0
+        return engineRebuildCostCore(engPct) +
+            if (base.engineType == EngineType.ELECTRIC) 0.0 else gearboxRebuildCostCore(gbxPct)
+    }
+
+    val isEngineWrecked: Boolean get() = engineHealthPct <= 0.5f
+    val isGearboxWrecked: Boolean get() = gearboxHealthPct <= 0.5f && !isElectric
+    val isWrecked: Boolean get() = isEngineWrecked || isGearboxWrecked
+
+    fun minRepairToDriveCostCore(
+        engPct: Float = engineHealthPct,
+        gbxPct: Float = gearboxHealthPct
+    ): Double {
+        val engNeed = if (engPct <= 0.5f) engineRebuildCostCore(engPct) else 0.0
+        val gbxNeed = if (gbxPct <= 0.5f && !isElectric) gearboxRebuildCostCore(gbxPct) else 0.0
+        return engNeed + gbxNeed
+    }
+
     fun torqueAtRpm(rpm: Float): Double {
         val redline = effectiveRedlineRpm.toFloat()
         val idle = base.idleRpm.toFloat()
@@ -224,9 +379,13 @@ data class UserProfile(
     val coreBalance: Double = 25000.0,
     val totalDistanceKm: Double = 0.0,
     val activeCarId: String = "",
+    val nextRentalAllowedAtMs: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
+
+const val RENTAL_COOLDOWN_MS: Long = 15 * 60_000L
+const val MAX_ACTIVE_RENTALS: Int = 1
 
 @Keep
 @IgnoreExtraProperties
@@ -243,6 +402,12 @@ data class OwnedCar(
     val transmissionLevel: Long = 0L,
     val weightLevel: Long = 0L,
     val tiresBrakesLevel: Long = 0L,
+    val engineHealthPct: Double = 100.0,
+    val gearboxHealthPct: Double = 100.0,
+    val bestZeroToHundredSec: Double = 0.0,
+    val bestQuarterMileSec: Double = 0.0,
+    val rentalPass: Boolean = false,
+    val rentalExpiresAtMs: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )

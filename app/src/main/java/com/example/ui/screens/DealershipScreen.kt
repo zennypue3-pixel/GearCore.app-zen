@@ -46,6 +46,7 @@ import com.example.model.CarClass
 import com.example.model.CarSpec
 import com.example.model.Country
 import com.example.model.OwnedCar
+import com.example.model.RentalPassOption
 import com.example.ui.components.CarSpecsDialog
 import com.example.ui.formatCore
 import com.example.ui.theme.AmberGlow
@@ -62,14 +63,17 @@ import com.example.ui.theme.SlateMuted
 fun DealershipScreen(
     coreBalance: Double,
     ownedCars: List<OwnedCar>,
+    nextRentalAllowedAtMs: Long,
     isMutating: Boolean,
     onBuyCar: (CarSpec) -> Unit,
+    onRentCar: (CarSpec, RentalPassOption) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var selectedCountry by remember { mutableStateOf<Country?>(null) }
     var selectedClass by remember { mutableStateOf<CarClass?>(null) }
     var inspectingCar by remember { mutableStateOf<CarSpec?>(null) }
+    val hasActiveRental = remember(ownedCars) { ownedCars.any { it.rentalPass } }
 
     val filteredCars = remember(searchQuery, selectedCountry, selectedClass) {
         GlobalCarCatalog.allCars.filter { car ->
@@ -181,10 +185,12 @@ fun DealershipScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             items(filteredCars, key = { it.id }) { car ->
-                val ownedCount = ownedCars.count { it.carModelId == car.id }
+                val ownedCount = ownedCars.count { it.carModelId == car.id && !it.rentalPass }
+                val isRented = ownedCars.any { it.carModelId == car.id && it.rentalPass }
                 DealershipCarCard(
                     car = car,
                     ownedCount = ownedCount,
+                    isRented = isRented,
                     affordable = coreBalance >= car.priceCore,
                     onClick = { inspectingCar = car }
                 )
@@ -198,9 +204,15 @@ fun DealershipScreen(
             ownedCar = null,
             coreBalance = coreBalance,
             isMutating = isMutating,
+            hasActiveRental = hasActiveRental,
+            nextRentalAllowedAtMs = nextRentalAllowedAtMs,
             onDismiss = { inspectingCar = null },
             onBuyCar = {
                 onBuyCar(car)
+                inspectingCar = null
+            },
+            onRentCar = { selectedCar, pass ->
+                onRentCar(selectedCar, pass)
                 inspectingCar = null
             }
         )
@@ -211,6 +223,7 @@ fun DealershipScreen(
 private fun DealershipCarCard(
     car: CarSpec,
     ownedCount: Int,
+    isRented: Boolean,
     affordable: Boolean,
     onClick: () -> Unit
 ) {
@@ -236,8 +249,10 @@ private fun DealershipCarCard(
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         MiniBadge(car.country.code, ElectricCyan)
                         MiniBadge(car.carClass.displayName.uppercase(), AmberGlow)
-                        MiniBadge(car.defaultTransmission.displayName.uppercase(), SlateMuted)
-                        if (ownedCount > 0) {
+                        MiniBadge("${"%.1fx".format(car.classEarningMultiplier)} PAY", EmeraldCore)
+                        if (isRented) {
+                            MiniBadge("RENTED", ElectricCyan)
+                        } else if (ownedCount > 0) {
                             MiniBadge("OWNED x$ownedCount", EmeraldCore)
                         }
                     }
@@ -262,7 +277,7 @@ private fun DealershipCarCard(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Tap for specs",
+                        text = "Rent §${formatCore(car.rentalPriceCore(RentalPassOption.ONE_HOUR))}/hr",
                         style = MaterialTheme.typography.labelSmall,
                         color = ElectricCyan
                     )

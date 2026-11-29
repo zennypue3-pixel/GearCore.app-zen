@@ -61,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.TunedCarSpec
 import com.example.physics.CockpitTelemetry
+import com.example.physics.DragTimerPhase
 import com.example.ui.formatCore
 import com.example.ui.theme.AmberGlow
 import com.example.ui.theme.CarbonElevated
@@ -87,6 +88,7 @@ fun DualInstrumentCluster(
     telemetry: CockpitTelemetry,
     totalOdometerKm: Double,
     compactMode: Boolean,
+    onArmOrResetDrag: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var blinkerOnPhase by remember { mutableStateOf(false) }
@@ -111,7 +113,11 @@ fun DualInstrumentCluster(
         shape = RoundedCornerShape(20.dp),
         modifier = modifier
             .fillMaxWidth()
-            .border(1.5.dp, MetalBorder, RoundedCornerShape(20.dp))
+            .border(
+                width = 1.5.dp,
+                color = if (telemetry.isOverRevving || telemetry.isOverheating || telemetry.isEngineBlown) RacingCrimson else MetalBorder,
+                shape = RoundedCornerShape(20.dp)
+            )
     ) {
         Column(
             modifier = Modifier
@@ -123,18 +129,30 @@ fun DualInstrumentCluster(
                 .padding(horizontal = 12.dp, vertical = if (compactMode) 8.dp else 12.dp),
             verticalArrangement = Arrangement.spacedBy(if (compactMode) 4.dp else 8.dp)
         ) {
-            // Top Signal & Fuel Strip (matches hardware display center bar)
+            // Top Signal, Temp & Fuel Strip
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Headlight / ABS / Wheelspin status LEDs
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                // Headlight / ABS / Wheelspin / Thermal LEDs
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
                     StatusLedDot(active = telemetry.engineRunning, activeColor = EmeraldCore, label = "RUN")
                     StatusLedDot(active = telemetry.headlightsOn, activeColor = ElectricCyan, label = "LGT")
                     StatusLedDot(active = telemetry.handbrakeEngaged, activeColor = RacingCrimson, label = "BRK")
                     StatusLedDot(active = telemetry.absActive || telemetry.wheelSpinIntensity > 0.1f, activeColor = AmberGlow, label = if (telemetry.absActive) "ABS" else "TCS")
+                    val tempColor = when {
+                        telemetry.isOverheating -> RacingCrimson
+                        telemetry.engineTempC >= 103f -> AmberGlow
+                        else -> ElectricCyan
+                    }
+                    Text(
+                        text = "${telemetry.engineTempC.roundToInt()}°C",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tempColor,
+                        fontWeight = if (telemetry.isOverheating) FontWeight.Bold else FontWeight.Medium,
+                        fontSize = 9.sp
+                    )
                 }
 
                 // Turn signal arrows
@@ -202,7 +220,7 @@ fun DualInstrumentCluster(
             // Dual Circular Gauges Row
             BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
                 val maxSpeedScale = ((car.estimatedTopSpeedKmh / 20) + 1) * 20
-                val dialHeight = if (compactMode) 142.dp else minOf(maxWidth * 0.44f, 196.dp)
+                val dialHeight = if (compactMode) 124.dp else minOf(maxWidth * 0.44f, 192.dp)
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -219,63 +237,175 @@ fun DualInstrumentCluster(
                             .aspectRatio(1f)
                     )
 
-                    // Center mini telemetry column (Boost, Odometer, Shift popup)
+                    // Center 2nd telemetry column: Boost/Drivetrain, ODO, ENG/GBX Health, Drag Timer & Warnings
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier.width(if (compactMode) 74.dp else 88.dp)
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                        modifier = Modifier.width(if (compactMode) 82.dp else 94.dp)
                     ) {
                         if (car.maxBoostPsi > 0.1) {
                             Text(
-                                text = "BOOST",
+                                text = "BST %+.1f".format(telemetry.boostPsi),
                                 style = MaterialTheme.typography.labelSmall,
-                                color = SlateMuted
-                            )
-                            Text(
-                                text = "%+.1f".format(telemetry.boostPsi),
-                                style = MaterialTheme.typography.labelLarge,
                                 color = if (telemetry.boostPsi > 0f) ElectricCyan else SlateMuted,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = "PSI",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = SlateMuted
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 10.sp
                             )
                         } else {
                             Text(
                                 text = car.base.drivetrain.label,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = ElectricCyan
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ElectricCyan,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 10.sp
                             )
                         }
-                        Spacer(Modifier.height(2.dp))
+
+                        // Compact ENG / GBX Health Bars
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            MiniHealthBar(
+                                label = "ENG",
+                                pct = telemetry.engineHealthPct,
+                                modifier = Modifier.weight(1f)
+                            )
+                            MiniHealthBar(
+                                label = "GBX",
+                                pct = telemetry.gearboxHealthPct,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        // 0-100 & 1/4 Mile Drag Timer Box
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(CarbonSurfaceVariant.copy(alpha = 0.85f))
+                                .border(
+                                    width = 1.dp,
+                                    color = when (telemetry.dragPhase) {
+                                        DragTimerPhase.RUNNING -> ElectricCyan
+                                        DragTimerPhase.FINISHED -> EmeraldCore
+                                        DragTimerPhase.ARMED -> AmberGlow.copy(alpha = 0.7f)
+                                        DragTimerPhase.IDLE -> MetalBorder
+                                    },
+                                    shape = RoundedCornerShape(7.dp)
+                                )
+                                .clickable(onClick = onArmOrResetDrag)
+                                .padding(horizontal = 4.dp, vertical = 3.dp)
+                                .testTag("drag_timer_button")
+                        ) {
+                            when (telemetry.dragPhase) {
+                                DragTimerPhase.IDLE -> {
+                                    Text(
+                                        text = "DRAG · TAP",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = SlateMuted,
+                                        fontSize = 8.sp,
+                                        maxLines = 1
+                                    )
+                                }
+                                DragTimerPhase.ARMED -> {
+                                    Text(
+                                        text = "DRAG READY",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = AmberGlow,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 8.sp,
+                                        maxLines = 1
+                                    )
+                                }
+                                DragTimerPhase.RUNNING -> {
+                                    Text(
+                                        text = "%.2fs".format(telemetry.dragElapsedSec),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = ElectricCyan,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 11.sp,
+                                        maxLines = 1
+                                    )
+                                    Text(
+                                        text = if (telemetry.dragZeroToHundredSec > 0.0) {
+                                            "0-100 %.2fs".format(telemetry.dragZeroToHundredSec)
+                                        } else {
+                                            "RUN 1/4 MI"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = EmeraldCore,
+                                        fontSize = 8.sp,
+                                        maxLines = 1
+                                    )
+                                }
+                                DragTimerPhase.FINISHED -> {
+                                    Text(
+                                        text = if (telemetry.dragZeroToHundredSec > 0.0) {
+                                            "0-100 %.2fs".format(telemetry.dragZeroToHundredSec)
+                                        } else {
+                                            "DONE"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = ElectricCyan,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 8.sp,
+                                        maxLines = 1
+                                    )
+                                    Text(
+                                        text = "1/4 %.2fs".format(telemetry.dragQuarterMileSec),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = EmeraldCore,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 9.sp,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+
                         Text(
-                            text = "ODO",
+                            text = "ODO %.1f".format(totalOdometerKm + telemetry.sessionDistanceKm),
                             style = MaterialTheme.typography.labelSmall,
-                            color = SlateMuted
-                        )
-                        Text(
-                            text = "%.1f km".format(totalOdometerKm + telemetry.sessionDistanceKm),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = PureWhite,
+                            color = SlateMuted,
+                            fontSize = 9.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        if (telemetry.isStalled) {
-                            Text(
-                                text = "STALLED",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = RacingCrimson,
-                                fontWeight = FontWeight.Bold
-                            )
-                        } else if (telemetry.shiftBonusPopup != null) {
-                            Text(
-                                text = telemetry.shiftBonusPopup,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = EmeraldCore,
-                                fontWeight = FontWeight.Bold
-                            )
+
+                        when {
+                            telemetry.shiftWarning != null -> {
+                                Text(
+                                    text = telemetry.shiftWarning,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = RacingCrimson,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 8.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            telemetry.isStalled -> {
+                                Text(
+                                    text = "STALLED",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = RacingCrimson,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 9.sp
+                                )
+                            }
+                            telemetry.shiftBonusPopup != null -> {
+                                Text(
+                                    text = telemetry.shiftBonusPopup,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = EmeraldCore,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 8.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
 
@@ -286,12 +416,144 @@ fun DualInstrumentCluster(
                         gearLabel = telemetry.gearLabel,
                         isStalled = telemetry.isStalled,
                         isCranking = telemetry.isCranking,
+                        isOverRevving = telemetry.isOverRevving,
+                        isEngineBlown = telemetry.isEngineBlown,
                         modifier = Modifier
                             .size(dialHeight)
                             .aspectRatio(1f)
                     )
                 }
             }
+
+            StreakAndContractStrip(
+                car = car,
+                telemetry = telemetry,
+                compactMode = compactMode
+            )
+        }
+    }
+}
+
+@Composable
+private fun StreakAndContractStrip(
+    car: TunedCarSpec,
+    telemetry: CockpitTelemetry,
+    compactMode: Boolean
+) {
+    val contract = telemetry.activeContract
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(9.dp))
+            .background(CarbonSurfaceVariant.copy(alpha = 0.72f))
+            .border(1.dp, MetalBorder.copy(alpha = 0.65f), RoundedCornerShape(9.dp))
+            .padding(horizontal = 8.dp, vertical = if (compactMode) 3.dp else 5.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        val streakActive = telemetry.streakMultiplier > 1.01f
+        val multLabel = if (car.isRental) {
+            "%.2fx½".format(car.effectiveEarningMultiplier)
+        } else {
+            "%.2fx".format(car.effectiveEarningMultiplier)
+        }
+        Text(
+            text = "STRK %.2fx · %s".format(telemetry.streakMultiplier, multLabel),
+            style = MaterialTheme.typography.labelSmall,
+            color = if (streakActive) AmberGlow else ElectricCyan,
+            fontWeight = FontWeight.Bold,
+            fontSize = if (compactMode) 9.sp else 10.sp,
+            maxLines = 1
+        )
+
+        if (contract != null) {
+            Row(
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = contract.title,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = PureWhite,
+                    fontSize = if (compactMode) 9.sp else 10.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(CarbonElevated)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(contract.progressFraction)
+                            .height(4.dp)
+                            .background(ElectricCyan)
+                    )
+                }
+                Text(
+                    text = "+§${formatCore(contract.rewardCore)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = EmeraldCore,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = if (compactMode) 9.sp else 10.sp,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MiniHealthBar(
+    label: String,
+    pct: Float,
+    modifier: Modifier = Modifier
+) {
+    val barColor = when {
+        pct <= 35f -> RacingCrimson
+        pct <= 70f -> AmberGlow
+        else -> EmeraldCore
+    }
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = SlateMuted,
+                fontSize = 7.sp
+            )
+            Text(
+                text = "${pct.roundToInt()}%",
+                style = MaterialTheme.typography.labelSmall,
+                color = barColor,
+                fontWeight = FontWeight.Bold,
+                fontSize = 7.sp
+            )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(3.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(CarbonElevated)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth((pct / 100f).coerceIn(0f, 1f))
+                    .height(3.dp)
+                    .background(barColor)
+            )
         }
     }
 }
@@ -448,12 +710,14 @@ private fun TachometerGauge(
     gearLabel: String,
     isStalled: Boolean,
     isCranking: Boolean,
+    isOverRevving: Boolean,
+    isEngineBlown: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val maxScaleK = ceil(redlineRpm / 1000.0).toInt().coerceAtLeast(7) + 1
+    val maxScaleK = ceil((redlineRpm * 1.25) / 1000.0).toInt().coerceAtLeast(8)
     val maxRpm = maxScaleK * 1000f
     val rpmFrac = (rpm / maxRpm).coerceIn(0f, 1f)
-    val redlineFrac = (redlineRpm / maxRpm).coerceIn(0.6f, 0.96f)
+    val redlineFrac = (redlineRpm / maxRpm).coerceIn(0.55f, 0.88f)
     val startAngle = 135f
     val totalSweep = 270f
 
@@ -486,9 +750,9 @@ private fun TachometerGauge(
                 style = Stroke(width = strokeW, cap = StrokeCap.Round)
             )
 
-            // Redline zone arc
+            // Redline + over-rev zone arc
             drawArc(
-                color = RacingCrimson.copy(alpha = 0.65f),
+                color = if (isOverRevving) RacingCrimson else RacingCrimson.copy(alpha = 0.65f),
                 startAngle = startAngle + totalSweep * redlineFrac,
                 sweepAngle = totalSweep * (1f - redlineFrac),
                 useCenter = false,
@@ -499,7 +763,11 @@ private fun TachometerGauge(
 
             // Active RPM sweep
             if (rpmFrac > 0.005f) {
-                val activeColor = if (rpmFrac >= redlineFrac * 0.94f) RacingCrimson else ElectricCyan
+                val activeColor = when {
+                    isOverRevving -> RacingCrimson
+                    rpmFrac >= redlineFrac * 0.94f -> RacingCrimson
+                    else -> ElectricCyan
+                }
                 drawArc(
                     color = activeColor,
                     startAngle = startAngle,
@@ -547,7 +815,7 @@ private fun TachometerGauge(
             // Needle
             val needleAngleRad = (startAngle + totalSweep * rpmFrac) * (PI / 180.0)
             drawLine(
-                color = if (rpmFrac >= redlineFrac * 0.95f) AmberGlow else RacingCrimson,
+                color = if (isOverRevving || rpmFrac >= redlineFrac * 0.95f) AmberGlow else RacingCrimson,
                 start = Offset(
                     (center.x + radius * 0.34f * cos(needleAngleRad)).toFloat(),
                     (center.y + radius * 0.34f * sin(needleAngleRad)).toFloat()
@@ -564,22 +832,23 @@ private fun TachometerGauge(
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
                 text = when {
+                    isEngineBlown -> "X"
                     isCranking -> "..."
                     isStalled -> "!"
                     else -> gearLabel
                 },
                 style = MaterialTheme.typography.displayMedium,
                 color = when {
-                    isStalled -> RacingCrimson
+                    isEngineBlown || isOverRevving || isStalled -> RacingCrimson
                     rpm >= redlineRpm * 0.92f -> AmberGlow
                     else -> PureWhite
                 },
                 fontWeight = FontWeight.Bold
             )
             Text(
-                text = "GEAR / x1000",
+                text = if (isOverRevving) "OVER-REV!" else "GEAR / x1000",
                 style = MaterialTheme.typography.labelSmall,
-                color = ElectricCyan,
+                color = if (isOverRevving) RacingCrimson else ElectricCyan,
                 fontSize = 9.sp
             )
         }
@@ -589,6 +858,7 @@ private fun TachometerGauge(
 @Composable
 fun HardwareSwitchBar(
     telemetry: CockpitTelemetry,
+    transmissionMode: com.example.model.TransmissionMode,
     isMuted: Boolean,
     onToggleIgnition: () -> Unit,
     onToggleLeft: () -> Unit,
@@ -599,155 +869,215 @@ fun HardwareSwitchBar(
     onToggleSport: () -> Unit,
     onToggleMute: () -> Unit,
     onRefuel: () -> Unit,
+    onSwapTransmissionMode: (com.example.model.TransmissionMode) -> Unit,
+    twoRowCompact: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(CarbonSurface)
-            .border(1.dp, MetalBorder, RoundedCornerShape(14.dp))
-            .padding(horizontal = 8.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        // Ignition / Starter button
-        HardwareToggleChip(
-            label = if (telemetry.engineRunning) "STOP" else "START",
-            active = telemetry.engineRunning || telemetry.isCranking,
-            activeColor = EmeraldCore,
-            inactiveColor = RacingCrimson,
-            onClick = onToggleIgnition,
-            modifier = Modifier.testTag("ignition_toggle_button")
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.PowerSettingsNew,
-                contentDescription = "Engine ignition",
-                tint = if (telemetry.engineRunning) EmeraldCore else RacingCrimson,
-                modifier = Modifier.size(18.dp)
-            )
-        }
-
-        HardwareToggleChip(
-            label = "L",
-            active = telemetry.leftIndicatorOn,
-            activeColor = EmeraldCore,
-            onClick = onToggleLeft,
-            modifier = Modifier.testTag("left_indicator_button")
-        ) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                contentDescription = "Left indicator",
-                tint = if (telemetry.leftIndicatorOn) EmeraldCore else SlateMuted,
-                modifier = Modifier.size(16.dp)
-            )
-        }
-
-        HardwareToggleChip(
-            label = "HAZ",
-            active = telemetry.hazardsOn,
-            activeColor = AmberGlow,
-            onClick = onToggleHazards,
-            modifier = Modifier.testTag("hazards_button")
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Warning,
-                contentDescription = "Hazard lights",
-                tint = if (telemetry.hazardsOn) AmberGlow else SlateMuted,
-                modifier = Modifier.size(16.dp)
-            )
-        }
-
-        HardwareToggleChip(
-            label = "R",
-            active = telemetry.rightIndicatorOn,
-            activeColor = EmeraldCore,
-            onClick = onToggleRight,
-            modifier = Modifier.testTag("right_indicator_button")
-        ) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                contentDescription = "Right indicator",
-                tint = if (telemetry.rightIndicatorOn) EmeraldCore else SlateMuted,
-                modifier = Modifier.size(16.dp)
-            )
-        }
-
-        HardwareToggleChip(
-            label = "H-BRK",
-            active = telemetry.handbrakeEngaged,
-            activeColor = RacingCrimson,
-            onClick = onToggleHandbrake,
-            modifier = Modifier.testTag("handbrake_button")
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.PauseCircle,
-                contentDescription = "Handbrake",
-                tint = if (telemetry.handbrakeEngaged) RacingCrimson else SlateMuted,
-                modifier = Modifier.size(16.dp)
-            )
-        }
-
-        HardwareToggleChip(
-            label = "SPORT",
-            active = telemetry.sportModeOn,
-            activeColor = AmberGlow,
-            onClick = onToggleSport,
-            modifier = Modifier.testTag("sport_mode_button")
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Bolt,
-                contentDescription = "Sport mode",
-                tint = if (telemetry.sportModeOn) AmberGlow else SlateMuted,
-                modifier = Modifier.size(16.dp)
-            )
-        }
-
-        if (telemetry.fuelPercent < 0.35f) {
+    val chips: List<@Composable (Modifier) -> Unit> = listOf(
+        { chipMod ->
             HardwareToggleChip(
-                label = "FUEL",
+                label = if (telemetry.engineRunning) "STOP" else "START",
+                active = telemetry.engineRunning || telemetry.isCranking,
+                activeColor = EmeraldCore,
+                inactiveColor = RacingCrimson,
+                onClick = onToggleIgnition,
+                modifier = chipMod.testTag("ignition_toggle_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.PowerSettingsNew,
+                    contentDescription = "Engine ignition",
+                    tint = if (telemetry.engineRunning) EmeraldCore else RacingCrimson,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        },
+        { chipMod ->
+            val nextMode = if (transmissionMode == com.example.model.TransmissionMode.MANUAL) {
+                com.example.model.TransmissionMode.AUTOMATIC
+            } else {
+                com.example.model.TransmissionMode.MANUAL
+            }
+            HardwareToggleChip(
+                label = if (transmissionMode == com.example.model.TransmissionMode.MANUAL) "MAN" else "AUTO",
                 active = true,
                 activeColor = ElectricCyan,
-                onClick = onRefuel,
-                modifier = Modifier.testTag("refuel_button")
+                onClick = { onSwapTransmissionMode(nextMode) },
+                modifier = chipMod.testTag("tx_mode_toggle")
+            ) {
+                Text(
+                    text = if (transmissionMode == com.example.model.TransmissionMode.MANUAL) "M" else "A",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = ElectricCyan,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        },
+        { chipMod ->
+            HardwareToggleChip(
+                label = "L",
+                active = telemetry.leftIndicatorOn,
+                activeColor = EmeraldCore,
+                onClick = onToggleLeft,
+                modifier = chipMod.testTag("left_indicator_button")
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.LocalGasStation,
-                    contentDescription = "Refuel",
-                    tint = ElectricCyan,
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = "Left indicator",
+                    tint = if (telemetry.leftIndicatorOn) EmeraldCore else SlateMuted,
                     modifier = Modifier.size(16.dp)
                 )
             }
-        } else {
+        },
+        { chipMod ->
             HardwareToggleChip(
-                label = "LGT",
-                active = telemetry.headlightsOn,
-                activeColor = ElectricCyan,
-                onClick = onToggleLights,
-                modifier = Modifier.testTag("headlights_button")
+                label = "HAZ",
+                active = telemetry.hazardsOn,
+                activeColor = AmberGlow,
+                onClick = onToggleHazards,
+                modifier = chipMod.testTag("hazards_button")
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.LightMode,
-                    contentDescription = "Headlights",
-                    tint = if (telemetry.headlightsOn) ElectricCyan else SlateMuted,
+                    imageVector = Icons.Rounded.Warning,
+                    contentDescription = "Hazard lights",
+                    tint = if (telemetry.hazardsOn) AmberGlow else SlateMuted,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        },
+        { chipMod ->
+            HardwareToggleChip(
+                label = "R",
+                active = telemetry.rightIndicatorOn,
+                activeColor = EmeraldCore,
+                onClick = onToggleRight,
+                modifier = chipMod.testTag("right_indicator_button")
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                    contentDescription = "Right indicator",
+                    tint = if (telemetry.rightIndicatorOn) EmeraldCore else SlateMuted,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        },
+        { chipMod ->
+            HardwareToggleChip(
+                label = "H-BRK",
+                active = telemetry.handbrakeEngaged,
+                activeColor = RacingCrimson,
+                onClick = onToggleHandbrake,
+                modifier = chipMod.testTag("handbrake_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.PauseCircle,
+                    contentDescription = "Handbrake",
+                    tint = if (telemetry.handbrakeEngaged) RacingCrimson else SlateMuted,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        },
+        { chipMod ->
+            HardwareToggleChip(
+                label = "SPORT",
+                active = telemetry.sportModeOn,
+                activeColor = AmberGlow,
+                onClick = onToggleSport,
+                modifier = chipMod.testTag("sport_mode_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Bolt,
+                    contentDescription = "Sport mode",
+                    tint = if (telemetry.sportModeOn) AmberGlow else SlateMuted,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        },
+        { chipMod ->
+            if (telemetry.fuelPercent < 0.35f) {
+                HardwareToggleChip(
+                    label = "FUEL",
+                    active = true,
+                    activeColor = ElectricCyan,
+                    onClick = onRefuel,
+                    modifier = chipMod.testTag("refuel_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.LocalGasStation,
+                        contentDescription = "Refuel",
+                        tint = ElectricCyan,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            } else {
+                HardwareToggleChip(
+                    label = "LGT",
+                    active = telemetry.headlightsOn,
+                    activeColor = ElectricCyan,
+                    onClick = onToggleLights,
+                    modifier = chipMod.testTag("headlights_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.LightMode,
+                        contentDescription = "Headlights",
+                        tint = if (telemetry.headlightsOn) ElectricCyan else SlateMuted,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+        },
+        { chipMod ->
+            HardwareToggleChip(
+                label = if (isMuted) "MUTE" else "SFX",
+                active = !isMuted,
+                activeColor = ElectricCyan,
+                onClick = onToggleMute,
+                modifier = chipMod.testTag("mute_audio_button")
+            ) {
+                Icon(
+                    imageVector = if (isMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                    contentDescription = "Toggle engine audio",
+                    tint = if (isMuted) SlateMuted else ElectricCyan,
                     modifier = Modifier.size(16.dp)
                 )
             }
         }
+    )
 
-        HardwareToggleChip(
-            label = if (isMuted) "MUTE" else "SFX",
-            active = !isMuted,
-            activeColor = ElectricCyan,
-            onClick = onToggleMute,
-            modifier = Modifier.testTag("mute_audio_button")
+    if (twoRowCompact) {
+        Column(
+            modifier = modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(CarbonSurface)
+                .border(1.dp, MetalBorder, RoundedCornerShape(14.dp))
+                .padding(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Icon(
-                imageVector = if (isMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
-                contentDescription = "Toggle engine audio",
-                tint = if (isMuted) SlateMuted else ElectricCyan,
-                modifier = Modifier.size(16.dp)
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                chips.take(5).forEach { chip -> chip(Modifier.weight(1f)) }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                chips.drop(5).forEach { chip -> chip(Modifier.weight(1f)) }
+            }
+        }
+    } else {
+        Row(
+            modifier = modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(CarbonSurface)
+                .border(1.dp, MetalBorder, RoundedCornerShape(14.dp))
+                .padding(horizontal = 6.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            chips.forEach { chip -> chip(Modifier.weight(1f)) }
         }
     }
 }
@@ -770,7 +1100,7 @@ private fun HardwareToggleChip(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
         modifier = modifier
-            .size(width = 44.dp, height = 48.dp)
+            .height(48.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(if (active) activeColor.copy(alpha = 0.14f) else CarbonSurfaceVariant)
             .border(1.dp, borderCol.copy(alpha = if (active) 0.85f else 0.45f), RoundedCornerShape(10.dp))
