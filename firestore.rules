@@ -1,0 +1,134 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidUpgradeStage(val) {
+      return val is int && val >= 0 && val <= 3;
+    }
+
+    function isValidUserProfile(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+             data.coreBalance is number && data.coreBalance >= 0 && data.coreBalance <= 1000000000 &&
+             data.totalDistanceKm is number && data.totalDistanceKm >= 0 && data.totalDistanceKm <= 10000000 &&
+             data.activeCarId is string && data.activeCarId.size() <= 128;
+    }
+
+    function isValidOwnedCar(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.carModelId is string && data.carModelId.size() >= 1 && data.carModelId.size() <= 64 &&
+             data.purchasedPrice is number && data.purchasedPrice >= 0 && data.purchasedPrice <= 1000000000 &&
+             data.odometerKm is number && data.odometerKm >= 0 && data.odometerKm <= 10000000 &&
+             data.transmissionMode is string && (data.transmissionMode == 'MANUAL' || data.transmissionMode == 'AUTOMATIC') &&
+             isValidUpgradeStage(data.ecuLevel) &&
+             isValidUpgradeStage(data.forcedInductionLevel) &&
+             isValidUpgradeStage(data.exhaustLevel) &&
+             isValidUpgradeStage(data.transmissionLevel) &&
+             isValidUpgradeStage(data.weightLevel) &&
+             isValidUpgradeStage(data.tiresBrakesLevel);
+    }
+
+    match /users/{userId} {
+      allow get: if isSignedIn() && request.auth.uid == userId && isValidId(userId);
+      allow list: if isSignedIn() && request.auth.uid == userId;
+
+      allow create: if isSignedIn() &&
+                       request.auth.uid == userId &&
+                       isValidId(userId) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll([
+                         'userId', 'displayName', 'coreBalance', 'totalDistanceKm',
+                         'activeCarId', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'displayName', 'coreBalance', 'totalDistanceKm',
+                         'activeCarId', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().createdAt is timestamp &&
+                       incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp &&
+                       incoming().updatedAt <= request.time &&
+                       isValidUserProfile(incoming());
+
+      allow update: if isSignedIn() &&
+                       request.auth.uid == userId &&
+                       isValidId(userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp &&
+                       incoming().updatedAt <= request.time &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'displayName', 'coreBalance', 'totalDistanceKm', 'activeCarId', 'updatedAt'
+                       ]);
+
+      allow delete: if isSignedIn() && request.auth.uid == userId && isValidId(userId);
+
+      match /garage/{ownedCarId} {
+        allow get: if isSignedIn() && request.auth.uid == userId && isValidId(userId) && isValidId(ownedCarId);
+        allow list: if isSignedIn() && request.auth.uid == userId;
+
+        allow create: if isSignedIn() &&
+                         request.auth.uid == userId &&
+                         isValidId(userId) &&
+                         isValidId(ownedCarId) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().keys().hasAll([
+                           'userId', 'carModelId', 'purchasedPrice', 'odometerKm',
+                           'transmissionMode', 'ecuLevel', 'forcedInductionLevel',
+                           'exhaustLevel', 'transmissionLevel', 'weightLevel',
+                           'tiresBrakesLevel', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'carModelId', 'purchasedPrice', 'odometerKm',
+                           'transmissionMode', 'ecuLevel', 'forcedInductionLevel',
+                           'exhaustLevel', 'transmissionLevel', 'weightLevel',
+                           'tiresBrakesLevel', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().createdAt is timestamp &&
+                         incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp &&
+                         incoming().updatedAt <= request.time &&
+                         isValidOwnedCar(incoming());
+
+        allow update: if isSignedIn() &&
+                         request.auth.uid == userId &&
+                         isValidId(userId) &&
+                         isValidId(ownedCarId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().carModelId == existing().carModelId &&
+                         incoming().purchasedPrice == existing().purchasedPrice &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp &&
+                         incoming().updatedAt <= request.time &&
+                         isValidOwnedCar(incoming()) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'odometerKm', 'transmissionMode', 'ecuLevel',
+                           'forcedInductionLevel', 'exhaustLevel', 'transmissionLevel',
+                           'weightLevel', 'tiresBrakesLevel', 'updatedAt'
+                         ]);
+
+        allow delete: if isSignedIn() && request.auth.uid == userId && isValidId(userId) && isValidId(ownedCarId);
+      }
+    }
+  }
+}

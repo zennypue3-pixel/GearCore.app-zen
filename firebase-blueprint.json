@@ -1,0 +1,72 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Player wallet in core (§, 1:1 USD), driving totals, and active cockpit vehicle.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the player." },
+        "displayName": { "type": "string", "description": "Player display name." },
+        "coreBalance": { "type": "number", "description": "Current core (§) currency balance, 1:1 USD." },
+        "totalDistanceKm": { "type": "number", "description": "Cumulative kilometers driven across all cars." },
+        "activeCarId": { "type": "string", "description": "Document ID of the currently selected garage car." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "coreBalance",
+        "totalDistanceKm",
+        "activeCarId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "OwnedCar": {
+      "title": "OwnedCar",
+      "description": "An owned vehicle in the player's cloud garage with live upgrades and odometer.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner UID." },
+        "carModelId": { "type": "string", "description": "Catalog identifier for the car model." },
+        "purchasedPrice": { "type": "number", "description": "Purchase price in core (§) at acquisition." },
+        "odometerKm": { "type": "number", "description": "Total kilometers driven in this car." },
+        "transmissionMode": { "type": "string", "enum": ["MANUAL", "AUTOMATIC"], "description": "Configured transmission mode." },
+        "ecuLevel": { "type": "integer", "description": "Engine & ECU upgrade stage (0-3)." },
+        "forcedInductionLevel": { "type": "integer", "description": "Turbo/Supercharger upgrade stage (0-3)." },
+        "exhaustLevel": { "type": "integer", "description": "Intake & Exhaust upgrade stage (0-3)." },
+        "transmissionLevel": { "type": "integer", "description": "Transmission & Diff upgrade stage (0-3)." },
+        "weightLevel": { "type": "integer", "description": "Weight reduction stage (0-3)." },
+        "tiresBrakesLevel": { "type": "integer", "description": "Tires & Brakes upgrade stage (0-3)." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": [
+        "userId",
+        "carModelId",
+        "purchasedPrice",
+        "odometerKm",
+        "transmissionMode",
+        "ecuLevel",
+        "forcedInductionLevel",
+        "exhaustLevel",
+        "transmissionLevel",
+        "weightLevel",
+        "tiresBrakesLevel",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Per-user profile and core (§) wallet document."
+    },
+    "/users/{userId}/garage/{ownedCarId}": {
+      "schema": { "$ref": "#/entities/OwnedCar" },
+      "description": "User-owned vehicles, upgrades, transmission setup, and odometer."
+    }
+  }
+}

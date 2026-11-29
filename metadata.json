@@ -1,0 +1,6 @@
+{
+  "name": "CoreDrive",
+  "description": "Global car dealership, real-time performance tuning, and realistic three-pedal driving cockpit simulator with core (§) economy.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
